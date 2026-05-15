@@ -3,7 +3,7 @@ import path from 'node:path';
 import {taskkill} from 'taskkill';
 import {execa} from 'execa';
 import {portToPid} from 'pid-port';
-import {processExistsMultiple, filterExistingProcesses} from 'process-exists';
+import {processExists, processExistsMultiple, filterExistingProcesses} from 'process-exists';
 import psList from 'ps-list';
 
 // If we check too soon, we're unlikely to see process killed so we essentially wait 3*ALIVE_CHECK_MIN_INTERVAL before the second check while producing unnecessary load.
@@ -196,6 +196,41 @@ const getCurrentProcessParentsPID = processes => {
 	return pids;
 };
 
+const getDescendantPids = (pid, processes) => {
+	const childrenByParent = new Map();
+	for (const process_ of processes) {
+		const children = childrenByParent.get(process_.ppid) ?? [];
+		children.push(process_.pid);
+		childrenByParent.set(process_.ppid, children);
+	}
+
+	const descendants = [];
+	const queue = [...(childrenByParent.get(pid) ?? [])];
+
+	for (let index = 0; index < queue.length; index++) {
+		const descendant = queue[index];
+		descendants.push(descendant);
+		queue.push(...(childrenByParent.get(descendant) ?? []));
+	}
+
+	return descendants;
+};
+
+const killProcessTree = async (pid, options) => {
+	const processes = await psList();
+	const pids = [...getDescendantPids(pid, processes).reverse(), pid];
+
+	for (const processId of pids) {
+		try {
+			await kill(processId, options); // eslint-disable-line no-await-in-loop
+		} catch (error) {
+			if (await processExists(processId)) { // eslint-disable-line no-await-in-loop
+				throw error;
+			}
+		}
+	}
+};
+
 const waitForProcessExit = async (parsedInputsMap, timeout, silent) => {
 	const endTime = Date.now() + timeout;
 	let interval = ALIVE_CHECK_MIN_INTERVAL;
@@ -232,6 +267,11 @@ const killWithLimits = async (input, options) => {
 	input = await parseInput(input);
 
 	if (input === process.pid) {
+		return;
+	}
+
+	if (process.platform !== 'win32' && options.tree !== false && typeof input === 'number' && input > 0) {
+		await killProcessTree(input, options);
 		return;
 	}
 

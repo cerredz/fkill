@@ -20,11 +20,15 @@ async function noopProcessKilled(pid) {
 
 async function waitForReady(pid) {
 	const readyFile = path.join(os.tmpdir(), `fkill-ready-${pid}`);
+	await waitForFile(readyFile, `Process ${pid} did not become ready`);
+}
+
+async function waitForFile(file, timeoutMessage) {
 	const timeout = 2000;
 	const start = Date.now();
-	while (!fs.existsSync(readyFile)) {
+	while (!fs.existsSync(file)) {
 		if (Date.now() - start > timeout) {
-			throw new Error(`Process ${pid} did not become ready within ${timeout}ms`);
+			throw new Error(`${timeoutMessage} within ${timeout}ms`);
 		}
 
 		await delay(10); // eslint-disable-line no-await-in-loop
@@ -285,6 +289,51 @@ test('waitForExit combined with forceAfterTimeout', async () => {
 });
 
 if (process.platform !== 'win32') {
+	test('tree kills child processes', async () => {
+		const temporaryDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'fkill-'));
+		const readyFile = path.join(temporaryDirectory, 'ready');
+		const childPidFile = path.join(temporaryDirectory, 'child-pid');
+		const child = childProcess.spawn(process.execPath, ['fixture-tree.js', readyFile, childPidFile], {
+			stdio: 'ignore',
+		});
+
+		await waitForFile(readyFile, 'Process tree did not become ready');
+		const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+
+		try {
+			assert.strictEqual(await processExists(child.pid), true);
+			assert.strictEqual(await processExists(childPid), true);
+
+			await fkill(child.pid, {force: true});
+			await noopProcessKilled(child.pid);
+			await noopProcessKilled(childPid);
+		} finally {
+			await fkill([child.pid, childPid], {force: true, silent: true, tree: false});
+			await fs.promises.rm(temporaryDirectory, {recursive: true, force: true});
+		}
+	});
+
+	test('tree: false only kills the parent process', async () => {
+		const temporaryDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'fkill-'));
+		const readyFile = path.join(temporaryDirectory, 'ready');
+		const childPidFile = path.join(temporaryDirectory, 'child-pid');
+		const child = childProcess.spawn(process.execPath, ['fixture-tree.js', readyFile, childPidFile], {
+			stdio: 'ignore',
+		});
+
+		await waitForFile(readyFile, 'Process tree did not become ready');
+		const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+
+		try {
+			await fkill(child.pid, {force: true, tree: false});
+			await noopProcessKilled(child.pid);
+			assert.strictEqual(await processExists(childPid), true);
+		} finally {
+			await fkill([child.pid, childPid], {force: true, silent: true, tree: false});
+			await fs.promises.rm(temporaryDirectory, {recursive: true, force: true});
+		}
+	});
+
 	test('kill process group with negative PID', async () => {
 		// Spawn a detached process - it becomes its own process group leader
 		const child = childProcess.spawn(process.execPath, ['fixture.js', '0'], {
