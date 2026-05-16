@@ -3,7 +3,7 @@ import path from 'node:path';
 import {taskkill} from 'taskkill';
 import {execa} from 'execa';
 import {portToPid} from 'pid-port';
-import {processExistsMultiple, filterExistingProcesses} from 'process-exists';
+import {processExists, filterExistingProcesses} from 'process-exists';
 import psList from 'ps-list';
 
 // If we check too soon, we're unlikely to see process killed so we essentially wait 3*ALIVE_CHECK_MIN_INTERVAL before the second check while producing unnecessary load.
@@ -262,8 +262,6 @@ export default async function fkill(inputs, options = {}) {
 		}
 	})));
 
-	const exists = await processExistsMultiple([...parsedInputsMap.values()]);
-
 	const errors = [];
 
 	const handleKill = async input => {
@@ -272,7 +270,7 @@ export default async function fkill(inputs, options = {}) {
 		try {
 			await killWithLimits(input, options);
 		} catch (error) {
-			if (!exists.get(parsedInput)) {
+			if (!await processExists(parsedInput)) {
 				errors.push(`Killing process ${input} failed: Process doesn't exist`);
 				return;
 			}
